@@ -148,15 +148,15 @@ never appears in an API response.
   the Docker Compose container `HOST` is `0.0.0.0`, so Compose requires both variables (see «Running with Docker
   Compose»). The cookie is `Secure`: serve the panel over HTTPS (browsers also accept it on `http://localhost`).
 - **Lock-out.** Five wrong tokens from one address within a minute lock that address out for a minute, and while it
-  is locked even the correct token is refused. The address is the TCP peer of the backend: behind a reverse proxy
-  (nginx in Docker Compose included) every visitor shares the proxy's address. So anyone who can reach the sign-in
-  page can delay your sign-in by a minute at a time, as often as they repeat it, without knowing anything. The token
-  itself cannot be guessed this way (at least 24 random characters, five tries a minute), and a browser that is
-  already signed in, and the paired car, keep working. What to do: keep the panel off the public internet where you
-  can, for example reach it from the phone over a VPN such as Tailscale; the car still needs `/car/v1` at the
-  address it was given (docs/CAR_INSTALL.md, «Before you start»). `X-Forwarded-For` is not trusted on purpose: the
-  backend cannot tell a header your own proxy set from one a visitor forged, and a forged one would let every try
-  count as a new address and escape the lock-out.
+  is locked even the correct token is refused. Without a proxy the address is the TCP peer of the backend. In Docker
+  Compose the backend runs with `TRUST_PROXY_REAL_IP=1`: the panel's nginx overwrites `X-Real-IP` with the visitor's
+  address (taking it from `X-Forwarded-For` only when the request came from a private or loopback address, such as an
+  edge proxy on the same server), and the backend uses that header for the lock-out only when the request came from a
+  private or loopback address. So each visitor is locked out separately, and a stranger cannot lock you out. For this
+  to hold, an edge proxy in front (Caddy, a tunnel) must forward to the panel's port 8080, never straight to the
+  backend's 3000, and must set `X-Forwarded-For`. The token itself cannot be guessed this way (at least 24 random
+  characters, five tries a minute per address), and a browser that is already signed in, and the paired car, keep
+  working. Outside Compose leave `TRUST_PROXY_REAL_IP` empty unless the backend is reached only through that nginx.
 - **Pairing the car.** The head-unit app makes its own device id and secret on its first run and shows a QR code
   of `<panel address>/pair#d=<device id>&s=<secret>`. Scan it with the phone: the «Підʼєднати авто» page reads the
   fragment, removes it from the address bar at once, asks for the owner's sign-in if needed, and registers the
@@ -185,6 +185,61 @@ never appears in an API response.
   `ALLOW_VEHICLE_SOURCE_RESET=1` for that one start only if you mean it. To run the demo next to real data, give the
   demo its own `DATABASE_PATH`: run it with npm (`npm run dev -w @copilot/backend`, whose default database is
   `apps/backend/data/copilot.sqlite`), not in the Compose container, where `DATABASE_PATH` is fixed.
+
+## Production operations
+
+What every public deployment of the Compose stack needs, whatever serves it over `https://` in front of the panel.
+
+- **Configuration.** On the server, next to `docker-compose.yml`: `cp .env.production.example .env && chmod 600 .env`,
+  then fill in that `.env`: `OWNER_TOKEN` and `SESSION_SECRET` each from its own `openssl rand -base64 32` run on the
+  server, the API key, and `CORS_ORIGIN=https://<your host>`. Never copy the laptop's `.env` there. The file sets
+  `VEHICLE_SOURCE=car` and keeps `CLAUDE_TIMEOUT_MS` at 60000, inside the 70 s the car waits for an answer. The budget
+  day is the UTC day.
+- **Restarts.** Both services have `restart: unless-stopped`: they come back after a crash, a Docker restart or a
+  reboot (with the Docker service enabled at boot) until `docker compose stop` or `down`. A backend that stops at
+  startup, on a configuration error for example, is started again with a growing delay: read its log. Updating the
+  backend with `docker compose up -d` restarts the panel too, because nginx looks up the backend's address only when
+  it starts; if the panel answers 502 after the backend restarted on its own, run `docker compose restart panel`.
+  Docker only marks an unhealthy container; point an uptime monitor at `https://<your host>/api/health`, which needs
+  no sign-in.
+- **Logs.** `docker compose logs -f --tail=200 backend` (pino JSON lines at `LOG_LEVEL`) and
+  `docker compose logs panel` (nginx). Docker keeps at most three 10 MB files per container.
+- **Backups.** `scripts/backup-db.sh` copies the database out of the running backend container (SQLite `VACUUM INTO`:
+  consistent while the backend keeps writing) into `backups/<UTC time>.sqlite` with mode 600, and keeps the newest 14
+  (`BACKUP_KEEP`). It refuses to run when the backend container is not running. Run it daily from cron and by hand
+  before every update, and keep a copy off the server, encrypted: it holds the dialog, telemetry, spend and
+  device-secret hashes.
+
+  ```sh
+  # crontab -e (a user allowed to run docker): every day at 03:15
+  15 3 * * * /path/to/bmw-ai-copilot/scripts/backup-db.sh 2>&1 | logger -t copilot-backup
+  ```
+
+  To restore a copy (from the directory of `docker-compose.yml`): stop the backend, put the copy in place of the
+  database, dropping any stale `-wal` and `-shm` file, and start it again; the backend brings an older schema up to
+  date by itself:
+
+  ```sh
+  docker compose stop backend
+  docker compose run --rm --no-deps -u root -v "$PWD/backups:/restore:ro" backend sh -c \
+    'cp /restore/2026-11-15T031500Z.sqlite /data/copilot.sqlite && chown node:node /data/copilot.sqlite &&
+     chmod 600 /data/copilot.sqlite && rm -f /data/copilot.sqlite-wal /data/copilot.sqlite-shm'
+  docker compose start backend && docker compose restart panel
+  ```
+
+- **The car's certificate check.** `scripts/check-backend-tls.sh <your host>` runs a stock Node.js 8.16.2 (Docker
+  image `node:8.16.2`) against `https://<your host>/api/health` the way the car does, and prints the chain the server
+  sent. Run it before pairing the car and after every change to the certificate, its issuer or whatever serves
+  `https://`. It also probes two Let's Encrypt test sites: `valid-isrgrootx1.letsencrypt.org` must pass, and
+  `valid-isrgrootx2.letsencrypt.org` must fail, the canary showing that the check ran on Node 8's own root store.
+  Without Docker it prints the GitHub Actions command to run instead:
+  `gh workflow run tls-check.yml -f host=<your host>`.
+- **Certificates the car accepts.** The car's Node.js 8.16.2 trusts ISRG Root X1 but has neither ISRG Root X2 nor
+  Let's Encrypt's new Gen Y roots (Root YR, Root YE) ([certificate hierarchy](https://letsencrypt.org/certificates/)),
+  and it speaks at most TLS 1.2, offering only the P-256 curve. So serve the issuer's default, full chain, as Caddy and
+  certbot do unless told otherwise: never Caddy `preferred_chains smallest`, certbot `--preferred-chain "ISRG Root X2"`,
+  or any chain that ends at ISRG Root X2, Root YR or Root YE. Keep renewal automatic, and do not use Let's Encrypt's
+  six-day `shortlived` profile: a head unit whose clock runs behind refuses a certificate newer than its clock.
 
 ## Tests and gates
 

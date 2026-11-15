@@ -5,7 +5,16 @@
 # Both ports are bound to 127.0.0.1 only. Nothing here talks to a vehicle.
 # The backend listens on 0.0.0.0 inside its container, and on a non-loopback HOST it refuses to start without
 # OWNER_TOKEN and SESSION_SECRET (an open API): Compose stops with a message when either is missing.
+# On a server, start from .env.production.example instead; README.md «Production operations» covers restarts, logs,
+# backups (scripts/backup-db.sh) and the car's certificate check (scripts/check-backend-tls.sh).
 name: bmw-ai-copilot
+
+# Docker's json-file driver keeps every log line forever by default; this keeps at most 3 files of 10 MB per container.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   backend:
@@ -23,12 +32,18 @@ services:
       DATABASE_PATH: /data/copilot.sqlite
       OWNER_TOKEN: ${OWNER_TOKEN:?set OWNER_TOKEN in .env (openssl rand -base64 32); the container backend needs it}
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env (openssl rand -base64 32); the container backend needs it}
+      # The panel's nginx overwrites X-Real-IP with the visitor's address, so the sign-in lock-out counts each visitor
+      # separately. Only nginx may reach the backend: an edge proxy (Caddy, a tunnel) must forward to the panel's port
+      # 8080, never to 3000, or a visitor could choose the address the lock-out counts.
+      TRUST_PROXY_REAL_IP: "1"
     volumes:
       - copilot-data:/data
     ports:
       - "127.0.0.1:3000:3000"
-    restart: on-failure:3
+    # Back after a crash, a Docker restart or a host reboot; only `docker compose stop` or `down` keeps it stopped.
+    restart: unless-stopped
     stop_grace_period: 15s
+    logging: *logging
 
   panel:
     build:
@@ -37,9 +52,13 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+        # nginx resolves `backend` once, at its start: when an update recreates the backend, Compose restarts the
+        # panel too, so nginx does not keep proxying to the old container's address.
+        restart: true
     ports:
       - "127.0.0.1:8080:80"
-    restart: on-failure:3
+    restart: unless-stopped
+    logging: *logging
 
 volumes:
   copilot-data:
