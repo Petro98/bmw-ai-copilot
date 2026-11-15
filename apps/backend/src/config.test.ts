@@ -35,6 +35,7 @@ describe('loadConfig', () => {
       logLevel: 'info',
       ownerToken: null,
       sessionSecret: null,
+      trustProxyRealIp: false,
     });
 
     let message = '';
@@ -90,6 +91,17 @@ describe('loadConfig', () => {
     expect(loadConfig({ ALLOW_VEHICLE_SOURCE_RESET: '0' }).allowVehicleSourceReset).toBe(false);
     expect(loadConfig({ ALLOW_VEHICLE_SOURCE_RESET: 'false' }).allowVehicleSourceReset).toBe(false);
     expect(() => loadConfig({ ALLOW_VEHICLE_SOURCE_RESET: 'yes' })).toThrow(/ALLOW_VEHICLE_SOURCE_RESET/);
+  });
+
+  test('TRUST_PROXY_REAL_IP is off by default, accepts 1/true (and 0/false) and refuses anything else', () => {
+    expect(loadConfig({}).trustProxyRealIp).toBe(false);
+    expect(loadConfig({ TRUST_PROXY_REAL_IP: '' }).trustProxyRealIp).toBe(false);
+    expect(loadConfig({ TRUST_PROXY_REAL_IP: '1' }).trustProxyRealIp).toBe(true);
+    expect(loadConfig({ TRUST_PROXY_REAL_IP: 'true' }).trustProxyRealIp).toBe(true);
+    expect(loadConfig({ TRUST_PROXY_REAL_IP: 'TRUE' }).trustProxyRealIp).toBe(true);
+    expect(loadConfig({ TRUST_PROXY_REAL_IP: '0' }).trustProxyRealIp).toBe(false);
+    expect(loadConfig({ TRUST_PROXY_REAL_IP: 'false' }).trustProxyRealIp).toBe(false);
+    expect(() => loadConfig({ TRUST_PROXY_REAL_IP: 'yes' })).toThrow(/TRUST_PROXY_REAL_IP/);
   });
 });
 

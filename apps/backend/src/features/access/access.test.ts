@@ -21,7 +21,8 @@ import { VehicleHub } from '../../vehicle/vehicle-hub';
 import { DeviceStore } from '../car-link/device-store';
 import { DialogFeed } from '../car-link/routes';
 import {
-  LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, issueSessionValue, readCookie, sameSecret, verifySessionValue,
+  LoginLimiter, SESSION_COOKIE, SESSION_TTL_MS, isPrivateOrLoopbackAddress, issueSessionValue, loginAddress, readCookie,
+  sameSecret, verifySessionValue,
 } from './session';
 
 const SECOND = 1000;
@@ -212,6 +213,72 @@ describe('owner access', () => {
   });
 });
 
+describe('sign-in lock-out behind the bundled nginx (TRUST_PROXY_REAL_IP)', () => {
+  // Documentation and private addresses only (RFC 5737, RFC 3849, RFC 1918): never a real visitor's.
+  const NGINX_PEER = '172.18.0.3';   // the panel container on a Compose bridge network
+  const wrongToken = (i: number): string => `wrong-token-${i}-0000000000000000`;
+  const signIn = (r: Rig, token: string, remoteAddress: string, realIp?: string) =>
+    r.app.inject({
+      method: 'POST', url: '/api/session', payload: { token }, remoteAddress,
+      headers: realIp === undefined ? {} : { 'x-real-ip': realIp },
+    });
+  /** Five wrong tokens from `remoteAddress`, the n-th one naming realIps[n % length] in X-Real-IP. */
+  async function fiveWrong(r: Rig, remoteAddress: string, realIps: (string | undefined)[]): Promise<void> {
+    for (let i = 0; i < 5; i++) {
+      expect((await signIn(r, wrongToken(i), remoteAddress, realIps[i % realIps.length])).statusCode).toBe(401);
+    }
+  }
+  const ROTATING = ['198.51.100.1', '198.51.100.2', '198.51.100.3', '198.51.100.4', '198.51.100.5'];
+
+  test('with the setting off X-Real-IP changes nothing: the lock-out keys on the socket peer', async () => {
+    const r = await rig(PROTECTED);
+    await fiveWrong(r, NGINX_PEER, ROTATING);
+    expect((await signIn(r, OWNER_TOKEN, NGINX_PEER, '192.0.2.44')).statusCode).toBe(429);
+    expect((await signIn(r, OWNER_TOKEN, NGINX_PEER)).statusCode).toBe(429);
+    expect((await signIn(r, OWNER_TOKEN, '172.18.0.4', ROTATING[0])).statusCode).toBe(204);
+  });
+
+  test('with it on, five wrong tokens from one X-Real-IP lock only that address; the owner elsewhere still signs in', async () => {
+    const r = await rig({ ...PROTECTED, TRUST_PROXY_REAL_IP: '1' });
+    await fiveWrong(r, NGINX_PEER, ['198.51.100.20']);
+    const locked = await signIn(r, OWNER_TOKEN, NGINX_PEER, '198.51.100.20');
+    expect(locked.statusCode).toBe(429);
+    expect(locked.headers['set-cookie']).toBeUndefined();
+    const owner = await signIn(r, OWNER_TOKEN, NGINX_PEER, '192.0.2.44');
+    expect(owner.statusCode).toBe(204);
+    expect(String(owner.headers['set-cookie'])).toMatch(new RegExp(`^${SESSION_COOKIE}=`));
+
+    // IPv6 clients, an IPv4-mapped peer (a dual-stack listener) and a loopback peer behave the same.
+    await fiveWrong(r, '::ffff:172.18.0.3', ['2001:db8::20']);
+    expect((await signIn(r, OWNER_TOKEN, '::ffff:172.18.0.3', '2001:db8::20')).statusCode).toBe(429);
+    expect((await signIn(r, OWNER_TOKEN, '127.0.0.1', '2001:db8::21')).statusCode).toBe(204);
+
+    // The lock still lasts one minute.
+    r.clock.t += MINUTE + SECOND;
+    expect((await signIn(r, OWNER_TOKEN, NGINX_PEER, '198.51.100.20')).statusCode).toBe(204);
+  });
+
+  test('with it on, a public peer sending X-Real-IP is keyed by its socket address', async () => {
+    const r = await rig({ ...PROTECTED, TRUST_PROXY_REAL_IP: 'true' });
+    await fiveWrong(r, '203.0.113.5', ROTATING);
+    // Rotating the header does not escape the lock...
+    expect((await signIn(r, OWNER_TOKEN, '203.0.113.5', '192.0.2.44')).statusCode).toBe(429);
+    // ...and the addresses it named were not charged.
+    expect((await signIn(r, OWNER_TOKEN, NGINX_PEER, ROTATING[0])).statusCode).toBe(204);
+    expect((await signIn(r, OWNER_TOKEN, '203.0.113.6', '203.0.113.5')).statusCode).toBe(204);
+  });
+
+  test('with it on, a malformed X-Real-IP falls back to the socket address', async () => {
+    const r = await rig({ ...PROTECTED, TRUST_PROXY_REAL_IP: '1' });
+    const malformed = ['not-an-ip', '198.51.100.7, 203.0.113.9', '999.1.1.1', 'fe80::1%eth0', `2001:db8::${'0:'.repeat(30)}1`];
+    await fiveWrong(r, NGINX_PEER, malformed);
+    expect((await signIn(r, OWNER_TOKEN, NGINX_PEER, 'unknown')).statusCode).toBe(429);
+    expect((await signIn(r, OWNER_TOKEN, NGINX_PEER)).statusCode).toBe(429);
+    // A well-formed address through the same peer is its own key.
+    expect((await signIn(r, OWNER_TOKEN, NGINX_PEER, '198.51.100.7')).statusCode).toBe(204);
+  });
+});
+
 describe('configuration', () => {
   test('with no OWNER_TOKEN a non-loopback HOST is a startup error', () => {
     expect(() => loadConfig({ HOST: '0.0.0.0' })).toThrow(/OWNER_TOKEN/);
@@ -267,6 +334,33 @@ describe('session primitives', () => {
     expect(sameSecret(OWNER_TOKEN, OWNER_TOKEN)).toBe(true);
     expect(sameSecret(`${OWNER_TOKEN}0`, OWNER_TOKEN)).toBe(false);
     expect(sameSecret('', OWNER_TOKEN)).toBe(false);
+  });
+
+  test('private and loopback peers are recognised, IPv4-mapped ones included; nothing else is', () => {
+    for (const address of [
+      '127.0.0.1', '127.255.255.254', '10.0.0.1', '10.255.255.255', '172.16.0.0', '172.18.0.3', '172.31.255.255',
+      '192.168.0.1', '192.168.255.255', '::1', 'fc00::1', 'fd12:3456:789a::1', '::ffff:172.18.0.3', '::ffff:127.0.0.1',
+    ]) expect(isPrivateOrLoopbackAddress(address), address).toBe(true);
+    for (const address of [
+      '172.15.255.255', '172.32.0.0', '192.169.0.1', '11.0.0.1', '198.51.100.7', '203.0.113.5', '::ffff:203.0.113.5',
+      'fe80::1', 'fbff::1', '2001:db8::1', '::', '0.0.0.0', 'unknown', '', 'localhost',
+    ]) expect(isPrivateOrLoopbackAddress(address), address).toBe(false);
+  });
+
+  test('the lock-out address is X-Real-IP only when trusted, from a private or loopback peer, and an IP literal', () => {
+    expect(loginAddress('203.0.113.5', '198.51.100.1', false)).toBe('203.0.113.5');
+    expect(loginAddress('172.18.0.3', '198.51.100.1', false)).toBe('172.18.0.3');
+    expect(loginAddress('172.18.0.3', '198.51.100.1', true)).toBe('198.51.100.1');
+    expect(loginAddress('::ffff:172.18.0.3', '2001:db8::1', true)).toBe('2001:db8::1');
+    expect(loginAddress('127.0.0.1', '198.51.100.1', true)).toBe('198.51.100.1');
+    expect(loginAddress('203.0.113.5', '198.51.100.1', true)).toBe('203.0.113.5');
+    expect(loginAddress('172.18.0.3', undefined, true)).toBe('172.18.0.3');
+    expect(loginAddress('172.18.0.3', ['198.51.100.1', '198.51.100.2'], true)).toBe('172.18.0.3');
+    for (const junk of ['', 'unknown', ' 198.51.100.1', '198.51.100.1, 198.51.100.2', '256.0.0.1', 'fe80::1%eth0', 'x'.repeat(4096)]) {
+      expect(loginAddress('172.18.0.3', junk, true), junk.slice(0, 40)).toBe('172.18.0.3');
+    }
+    expect(loginAddress(undefined, '198.51.100.1', true)).toBe('unknown');
+    expect(loginAddress(undefined, '198.51.100.1', false)).toBe('unknown');
   });
 
   test('the login limiter stays bounded', () => {

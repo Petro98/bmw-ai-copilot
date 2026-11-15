@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { BlockList, isIP } from 'node:net';
 
 /** The owner's session cookie. Its value never appears in a response body, a log line or an error message. */
 export const SESSION_COOKIE = 'copilot_session';
@@ -74,13 +75,51 @@ export function sameSecret(given: string, expected: string): boolean {
   return timingSafeEqual(sha256(given), sha256(expected)) && given.length > 0;
 }
 
+/**
+ * Loopback and private ranges: 127.0.0.0/8 and ::1, RFC 1918 for IPv4, RFC 4193 unique-local fc00::/7 for IPv6. The
+ * bundled nginx reaches the backend from one of them (a Docker network); the same list is `set_real_ip_from` in
+ * apps/companion/nginx.conf. BlockList checks an IPv4-mapped IPv6 peer (::ffff:a.b.c.d, as a dual-stack listener
+ * reports it) as its IPv4 address.
+ */
+const PRIVATE_OR_LOOPBACK = new BlockList();
+PRIVATE_OR_LOOPBACK.addSubnet('127.0.0.0', 8, 'ipv4');
+PRIVATE_OR_LOOPBACK.addSubnet('10.0.0.0', 8, 'ipv4');
+PRIVATE_OR_LOOPBACK.addSubnet('172.16.0.0', 12, 'ipv4');
+PRIVATE_OR_LOOPBACK.addSubnet('192.168.0.0', 16, 'ipv4');
+PRIVATE_OR_LOOPBACK.addAddress('::1', 'ipv6');
+PRIVATE_OR_LOOPBACK.addSubnet('fc00::', 7, 'ipv6');
+
+/** True for an IP literal in a loopback or private range (see PRIVATE_OR_LOOPBACK); false for anything else. */
+export function isPrivateOrLoopbackAddress(address: string): boolean {
+  const family = isIP(address);
+  return family !== 0 && PRIVATE_OR_LOOPBACK.check(address, family === 6 ? 'ipv6' : 'ipv4');
+}
+
+/** Hex digits, dots and colons only: no zone id, no list, no spaces. 45 characters is the longest IPv6 text form. */
+const IP_LITERAL = /^[0-9A-Fa-f.:]{2,45}$/;
+
+/**
+ * The address the sign-in lock-out counts against. Normally the socket's peer. With TRUST_PROXY_REAL_IP on, and only
+ * when that peer is loopback or private (the bundled nginx, which overwrites X-Real-IP with the client it sees), it is
+ * the X-Real-IP value instead, provided that is a single IP literal; anything else falls back to the peer, so a
+ * client that reaches the backend directly cannot choose its key. X-Forwarded-For is never read. Used for the
+ * lock-out key only: never for access decisions, logs or responses.
+ */
+export function loginAddress(peer: string | undefined, realIp: string | string[] | undefined, trustRealIp: boolean): string {
+  const socket = typeof peer === 'string' && peer !== '' ? peer : 'unknown';
+  if (!trustRealIp || !isPrivateOrLoopbackAddress(socket)) return socket;
+  if (typeof realIp !== 'string' || !IP_LITERAL.test(realIp) || isIP(realIp) === 0) return socket;
+  return realIp;
+}
+
 export interface LoginLimiterOptions { maxFailures?: number; windowMs?: number; lockMs?: number; maxTracked?: number }
 
 interface Entry { windowStart: number; failures: number; lockedUntil: number }
 
 /**
  * Wrong owner tokens per remote address: `maxFailures` (5) within `windowMs` (1 min) lock that address out for
- * `lockMs` (1 min). The address is the socket's peer: behind a reverse proxy every visitor shares the proxy's address.
+ * `lockMs` (1 min). The address comes from loginAddress: the socket's peer unless TRUST_PROXY_REAL_IP lets the bundled
+ * nginx name the client (otherwise every visitor behind a reverse proxy shares the proxy's address).
  * At most `maxTracked` addresses are remembered; the oldest entry goes first.
  */
 export class LoginLimiter {

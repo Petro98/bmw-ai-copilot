@@ -212,6 +212,24 @@ describe('installable app', () => {
       expect(conf).toContain('location ^~ /car/v1/ {');
     });
 
+    it('names the client in X-Real-IP for the backend lock-out, taking it from an edge proxy on a private or loopback address only', () => {
+      // nginx cannot run here: this is the static check of the realip set-up (TRUST_PROXY_REAL_IP in .env.example).
+      for (const location of ['^~ /api/', '^~ /car/v1/']) {
+        // proxy_set_header replaces whatever X-Real-IP the client sent.
+        expect(block(location), location).toContain('proxy_set_header X-Real-IP $remote_addr;');
+      }
+      const server = conf.slice(0, conf.search(/\n\s*location /));
+      const trusted = [...server.matchAll(/^\s*set_real_ip_from\s+(\S+);/gm)].map((match) => match[1]).sort();
+      expect(trusted).toEqual(['10.0.0.0/8', '127.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1', 'fc00::/7'].sort());
+      expect(server).toMatch(/^\s*real_ip_header X-Forwarded-For;/m);
+      expect(server).toMatch(/^\s*real_ip_recursive on;/m);
+      // Every realip directive sits at server level, once, and none trusts the whole internet or a socket.
+      expect(conf.match(/^\s*real_ip_header /gm)).toHaveLength(1);
+      expect(conf.match(/^\s*real_ip_recursive /gm)).toHaveLength(1);
+      expect(conf.match(/^\s*set_real_ip_from /gm)).toHaveLength(trusted.length);
+      expect(conf).not.toMatch(/^\s*set_real_ip_from\s+(0\.0\.0\.0\/0|::\/0|unix:)/m);
+    });
+
     it('sends the basic security headers from every location, including those with their own add_header', () => {
       const headers = ['add_header X-Content-Type-Options "nosniff" always;', 'add_header Referrer-Policy "no-referrer" always;'];
       const server = conf.slice(0, conf.search(/\n\s*location /));

@@ -31,6 +31,7 @@ export interface Config {
   logLevel: LogLevel;                 // LOG_LEVEL=info
   ownerToken: string | null;          // OWNER_TOKEN= (never logged, never in a response; unset: open API, loopback HOST only)
   sessionSecret: string | null;       // SESSION_SECRET= (signs the owner's session cookie; required with OWNER_TOKEN)
+  trustProxyRealIp: boolean;          // TRUST_PROXY_REAL_IP=false (1/true: the sign-in lock-out keys on X-Real-IP from a private peer)
 }
 
 const EFFORTS: readonly Effort[] = ['low', 'medium', 'high'];
@@ -184,6 +185,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     logLevel: oneOf('LOG_LEVEL', 'info', LOG_LEVELS),
     ownerToken: ownerToken !== null && sessionSecret !== null ? ownerToken : null,
     sessionSecret: ownerToken !== null && sessionSecret !== null ? sessionSecret : null,
+    // Off by default: only the bundled nginx overwrites X-Real-IP (features/access/session.ts, loginAddress).
+    trustProxyRealIp: flag('TRUST_PROXY_REAL_IP', false),
   };
 
   if (problems.length > 0) {

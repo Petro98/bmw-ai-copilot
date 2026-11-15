@@ -4,8 +4,8 @@ import type { ApiError } from '@copilot/shared';
 import type { RouteContext } from '../../http/app';
 import { HTTP_STATUS, HttpError, MESSAGES, apiError } from '../../http/errors';
 import {
-  LoginLimiter, SESSION_COOKIE, issueSessionValue, readCookie, sameSecret, sessionClearCookie, sessionSetCookie,
-  verifySessionValue,
+  LoginLimiter, SESSION_COOKIE, issueSessionValue, loginAddress, readCookie, sameSecret, sessionClearCookie,
+  sessionSetCookie, verifySessionValue,
 } from './session';
 
 // Ukrainian, sentence case, no exclamation marks (docs/design/README.md → Content).
@@ -28,9 +28,12 @@ const MAX_TOKEN_CHARS = 512;
 
 const loginSchema = z.object({ token: z.string().min(1).max(MAX_TOKEN_CHARS) });
 
-/** The peer address of the socket. X-Forwarded-For is never trusted (the app does not enable trustProxy). */
-function remoteAddress(request: FastifyRequest): string {
-  return request.socket?.remoteAddress ?? 'unknown';
+/**
+ * The lock-out key of a sign-in attempt: the socket's peer, or with TRUST_PROXY_REAL_IP the X-Real-IP the bundled nginx
+ * set (session.ts, loginAddress). X-Forwarded-For is never trusted (the app does not enable trustProxy).
+ */
+function lockoutAddress(request: FastifyRequest, ctx: Pick<RouteContext, 'config'>): string {
+  return loginAddress(request.socket?.remoteAddress, request.headers['x-real-ip'], ctx.config.trustProxyRealIp);
 }
 
 /**
@@ -86,7 +89,7 @@ export function accessRoutes(app: FastifyInstance, ctx: RouteContext): void {
     // No OWNER_TOKEN: the API is open and needs no session.
     if (!ownerToken || !sessionSecret) return reply.code(204).send();
 
-    const address = remoteAddress(request);
+    const address = lockoutAddress(request, ctx);
     const now = ctx.clock.now();
     if (limiter.isLocked(address, now)) throw new HttpError('rate-limited', ACCESS_MESSAGES.locked);
     if (!sameSecret(parsed.data.token, ownerToken)) {
