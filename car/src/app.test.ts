@@ -132,6 +132,8 @@ function fakeHttp() {
     throwing: false,
     /** every request (online) is rejected with this kind; null = answered as above */
     fail: null as UplinkErrorKind | null,
+    /** the socket or OpenSSL code the rejection carries (UplinkError.code) */
+    failCode: '',
     calls: [] as Call[],
     closes: 0,
     reopens: 0,
@@ -158,7 +160,7 @@ function fakeHttp() {
           });
         }
         if (!f.online) return call.reject(new UplinkError('offline', 'no lease'));
-        if (f.fail !== null) return call.reject(new UplinkError(f.fail, 'test'));
+        if (f.fail !== null) return call.reject(new UplinkError(f.fail, 'test', f.failCode));
         if (f.unauthorized) return call.reject(new UplinkError('unauthorized', 'HTTP 401'));
         if (path === '/car/v1/config' && !f.holdConfig) call.resolve({ ownerLimits: { ...NO_LIMITS }, popupsEnabled: true });
         if ((path === '/car/v1/alerts' && !f.holdAlerts) || path === '/car/v1/snapshots') call.resolve(null);
@@ -539,9 +541,10 @@ describe('startApp', () => {
     expect(s.app.inspect().screen.link).toBe('ok');
   });
 
-  test('a wrong head-unit clock is on the pairing panel as soon as a request fails so, logged once per wake', async () => {
+  test('a certificate refused for its dates is on the pairing panel as soon as a request fails so, logged once per wake with its code', async () => {
     const net = fakeHttp();
     net.f.fail = 'clock';
+    net.f.failCode = 'CERT_HAS_EXPIRED';
     const s = await boot({ net, visible: true });              // first run: unpaired, the config fetch fails at once
     expect(s.app.inspect().screen).toMatchObject({ link: 'unpaired', clockWrong: true, error: null });
     await s.kit.frame();
@@ -550,6 +553,9 @@ describe('startApp', () => {
     const clockLines = () => s.kit.lines.filter((l) => l.indexOf('clock') >= 0);
     expect(clockLines()).toHaveLength(1);
     expect(clockLines()[0]).toMatch(/^W uplink: /);
+    // OpenSSL's exact code, and both causes it can have (a wrong clock, or an expired certificate the server sends)
+    expect(clockLines()[0]).toContain('(CERT_HAS_EXPIRED)');
+    expect(clockLines()[0]).toMatch(/clock is wrong.*expired certificate in its chain/);
     await s.time.run(300_000);
     expect(clockLines()).toHaveLength(1);
     expect(s.net.f.calls.length).toBeLessThan(20);             // backed off, not every 5 s
@@ -562,6 +568,7 @@ describe('startApp', () => {
     expect(s.app.inspect().screen.clockWrong).toBe(true);
     expect(s.net.to('/car/v1/config').filter((c) => c.settled).length).toBeGreaterThan(1);
     expect(clockLines()).toHaveLength(2);
+    expect(clockLines()[1]).toContain('(CERT_HAS_EXPIRED)');
 
     // the owner sets the clock: the next request is answered, the line goes and pairing goes on
     net.f.fail = null;
@@ -575,10 +582,12 @@ describe('startApp', () => {
     // paired: the answer area says it without a question being asked
     const paired = fakeHttp();
     paired.f.fail = 'clock';
+    paired.f.failCode = 'CERT_NOT_YET_VALID';
     const t = await boot({ state: pairedState(), net: paired, visible: true });
     expect(t.app.inspect().screen).toMatchObject({ link: 'clock', clockWrong: true, error: null });
     await t.kit.frame();
     expect(t.kit.drawn()).toContain(TEXT_CLOCK);
+    expect(t.kit.lines.filter((l) => l.indexOf('clock') >= 0)).toEqual([expect.stringContaining('(CERT_NOT_YET_VALID)')]);
   });
 
   test('repeated failed requests back off: the wait doubles up to ten minutes and starts over on success', async () => {
@@ -707,7 +716,7 @@ describe('startApp', () => {
       await flush();
     }
     expect(TEXT_NO_SERVER).toBe('Немає зв\'язку з сервером');
-    expect(TEXT_CLOCK).toBe('Годинник головного блока неправильний');
+    expect(TEXT_CLOCK).toBe('Сертифікат сервера не прийнято: перевірте годинник головного блока');
     expect(TEXT_REFUSED).toBe('Сервер відхилив запит');
 
     // the answer replaces the error

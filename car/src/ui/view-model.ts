@@ -63,7 +63,8 @@ export interface ViewModelInput {
   tab: Tab;
   now: number;
   pairUrl: string | null;
-  /** The last request failed because the head unit's clock is wrong (no request has succeeded since). */
+  /** The last request failed because the server's certificate was refused for its dates: a wrong head-unit clock or an
+   *  expired certificate in the chain the server sends (no request has succeeded since). */
   clockWrong?: boolean;
 }
 

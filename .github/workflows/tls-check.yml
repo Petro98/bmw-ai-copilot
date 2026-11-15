@@ -1,0 +1,61 @@
+name: tls-check
+
+# Run by hand (Actions -> tls-check -> Run workflow) with the backend's host name as the car reaches it. It asks
+# https://<host>/api/health from the stock Node 8.16.2 the head unit runs (its bundled root certificates and
+# OpenSSL 1.0.2s), with certificate checks on and the request made as the car's uplink makes it
+# (car/test/tls-probe.js), and prints the certificate chain and the result. The job fails when the backend fails.
+# Two Let's Encrypt test sites run alongside:
+#   - valid-isrgrootx1.letsencrypt.org must pass: its chain ends at ISRG Root X1, which Node 8.16.2 carries;
+#   - valid-isrgrootx2.letsencrypt.org is a canary: its chain ends at ISRG Root X2, which the stock Node 8.16.2
+#     store lacks, so it is expected to fail. It never fails the job; a pass would mean the runner's root store is
+#     not the stock one, and then the backend's result would not speak for the car.
+# A CERT_HAS_EXPIRED here, where the clock is right, means the server sends an expired certificate in its chain:
+# on the car the same failure reads «Сертифікат сервера не прийнято: перевірте годинник головного блока».
+#
+# The host never reaches a shell unchecked: it is read from the event file (not interpolated into a script, not
+# shown in a step's environment), checked as a whole against host-name characters with an optional :port, masked
+# in the log (the repository is public), and passed to the probe as one quoted argument. The mask covers only that
+# string, so the probe prints nothing else that names the backend: its leaf certificate shows the issuer and the
+# validity in days, never the subject, altnames, fingerprint or exact times, and a backend failure shows its code,
+# never its message.
+
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: Backend host name as the car reaches it, with an optional :port (no https://, no path)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  tls:
+    name: TLS from Node 8.16.2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check and mask the host
+        shell: bash
+        run: |
+          host="$(jq -r '.inputs.host // ""' "$GITHUB_EVENT_PATH")"
+          re='^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$'
+          if [[ ! "$host" =~ $re ]]; then
+            echo "::error::The host must be a host name with an optional :port (letters, digits, dots and hyphens only), without https:// or a path."
+            exit 1
+          fi
+          echo "::add-mask::$host"
+          echo "::add-mask::${host%%:*}"
+          echo "PROBE_HOST=$host" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 8.16.2
+      - name: Check the runtime is Node 8.16.2
+        run: test "$(node --version)" = "v8.16.2"
+      - name: Probe the backend and the Let's Encrypt test sites
+        shell: bash
+        run: node car/test/tls-probe.js "$PROBE_HOST" --tls-only valid-isrgrootx1.letsencrypt.org --canary valid-isrgrootx2.letsencrypt.org

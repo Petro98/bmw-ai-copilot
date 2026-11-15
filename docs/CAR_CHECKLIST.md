@@ -82,8 +82,11 @@ approval it needs. The hypotheses it settles are numbered in `docs/COMPATIBILITY
   the phone's time, at ignition-on and again after ten minutes of driving.
 - **Record:** the difference in minutes or days.
 - **Why:** a clock so far off that the backend's certificate is not valid at that time (days off)
-  breaks HTTPS; the car app then shows «Годинник головного блока неправильний» (on the pairing panel
-  before pairing, in the answer area after it) instead of weakening certificate checks. A smaller
+  breaks HTTPS; the car app then shows «Сертифікат сервера не прийнято: перевірте годинник головного
+  блока» (on the pairing panel before pairing, in the answer area after it) instead of weakening
+  certificate checks. The same line appears with a right clock when the backend sends an expired
+  certificate in its chain (the head unit's OpenSSL 1.0.2 reports both the same way); the log line's
+  code tells them apart (B14), and this check's clock difference settles which one it is. A smaller
   error does not stop requests: every upload carries the car's clock time, and the backend moves
   reading times onto its own clock when the difference is more than two minutes.
 - **Approval:** None.
@@ -343,9 +346,12 @@ Where a check below asks for something this version does not log or show, it say
   (`docs/CAR_INSTALL.md` section 5), then tap a question chip, parked and (by a passenger) while
   driving.
 - **Record:** the МЕРЕЖА mark; the answer, or the error line in the answer area («Немає зв'язку з
-  сервером», «Годинник головного блока неправильний», «Сервер відхилив запит»); and, with log
-  access, the `uplink: <kind> (<path>)` line for the first failure of each kind (offline, dns,
-  timeout, tls, server-error, client-error) and the wrong-clock line. Not measured by this version:
+  сервером», «Сертифікат сервера не прийнято: перевірте годинник головного блока», «Сервер відхилив
+  запит»); and, with log access, the `uplink: <kind> (<path>)` line for the first failure of each kind
+  (offline, dns, timeout, tls, server-error, client-error) and the certificate line `uplink: the
+  server's certificate was not accepted for its dates (<code>)` with its code (`CERT_NOT_YET_VALID`:
+  the clock is behind; `CERT_HAS_EXPIRED`: the clock is ahead or the backend's chain holds an expired
+  certificate). Not measured by this version:
   latency and request and response sizes; whether the lease file appears only while online needs
   shell access (A11).
 - **Why:** the car → backend path is the only cloud path; certificate checks are not weakened.

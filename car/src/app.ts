@@ -28,10 +28,12 @@
  * step again. While the pairing panel shows, a pairing retry (every 30 s) tries the poll at once whatever
  * failed before, so registering on the phone is seen within half a minute.
  *
- * A wrong head-unit clock (a request failed because the server's certificate is not valid at this time) is
- * shown as soon as it is known: on the pairing panel in place of its instructions, or in the assistant tab's
- * answer area (ScreenInput.clockWrong). It is logged once per waking period, forgotten on waking (the first
- * request then finds it again) and cleared by any request the backend answers.
+ * A certificate refused for its dates (uplink kind `clock`: the head unit's clock is wrong, or the server sends an
+ * expired certificate in its chain, car/src/uplink/https-client.ts CLOCK_CODES) is shown as soon as it is known: on
+ * the pairing panel in place of its instructions, or in the assistant tab's answer area (ScreenInput.clockWrong),
+ * in words that name both causes. It is logged once per waking period with OpenSSL's exact code, so the owner's
+ * log tells the causes apart, forgotten on waking (the first request then finds it again) and cleared by any
+ * request the backend answers.
  *
  * Pairing: the car makes up its device id and secret on its first run (`random`). The pairing panel (a QR code
  * of the phone's /pair address) shows until the backend has answered a request from this device as authorised;
@@ -155,7 +157,7 @@ function backoff(first: number, failures: number): number {
 /**
  * The line for a failed question: the server reached but answering with a refusal or an error (4xx, 5xx, a reset
  * connection, a reply of the wrong shape) is «Сервер відхилив запит»; no network, a resolver, TLS or timeout
- * failure is «Немає зв'язку з сервером»; a wrong clock has its own line.
+ * failure is «Немає зв'язку з сервером»; a certificate refused for its dates (`clock`) has its own line.
  */
 function errorLine(error: unknown): string {
   const kind = error instanceof UplinkError ? error.kind : null;
@@ -373,17 +375,22 @@ export function startApp(deps: AppDeps): AppHandle {
 
   /* the uplink, with every answer watched: an authorised answer pairs the car, a 401/403 unpairs it */
   let answered = false;
-  /** The last request failed because the head unit's clock is wrong; an answer from the backend clears it. */
+  /**
+   * The last request failed on a certificate refused for its dates (a wrong clock, or an expired certificate the
+   * server sends); an answer from the backend clears it.
+   */
   let clockWrong = false;
   let clockLogged = false;
   /** Called on every answer from the backend (set below, once the config fetch exists). */
   let onAnswered: () => void = () => undefined;
   const answeredStep = safe(log, 'answered', () => onAnswered());
-  const noteClock = safe(log, 'clock', (wrong: boolean) => {
+  const noteClock = safe(log, 'clock', (wrong: boolean, code?: string) => {
     clockWrong = wrong;
     if (wrong && !clockLogged) {
       clockLogged = true;
-      log.warn('uplink: the head unit\'s clock is wrong (the server\'s certificate is not valid at this time); every request fails until it is set right');
+      // OpenSSL's exact code: CERT_NOT_YET_VALID points at a clock that is behind; CERT_HAS_EXPIRED at a clock that
+      // is ahead or at an expired certificate in the chain the server sends (https-client.ts CLOCK_CODES)
+      log.warn('uplink: the server\'s certificate was not accepted for its dates (' + (code || 'no code') + '): the head unit\'s clock is wrong, or the server sends an expired certificate in its chain; every request fails until it is fixed');
     }
   });
   const http: HttpsClient | null = deps.http || (backendUrl
@@ -414,7 +421,7 @@ export function startApp(deps: AppDeps): AppHandle {
           return value;
         },
         (error: unknown) => {
-          if (error instanceof UplinkError && error.kind === 'clock') noteClock(true);
+          if (error instanceof UplinkError && error.kind === 'clock') noteClock(true, error.code);
           if (error instanceof UplinkError && error.kind === 'unauthorized') {
             noteClock(false);                                   // a 401 came back over TLS: the clock is fine
             noteAnswer(false);

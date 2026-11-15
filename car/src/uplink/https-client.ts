@@ -3,7 +3,8 @@
  * keep-alive agent with a single socket, plus a second single-socket agent used only by the dialog
  * long-poll (so a poll held for 25 s does not hold up snapshots, alerts and questions: at most two
  * connections), names resolved through the uplink lease's DNS servers, normal certificate verification
- * (never weakened: a wrong head-unit clock is reported as `clock`), and one timeout per request. No
+ * (never weakened: a certificate refused for its dates is reported as `clock`, which a wrong head-unit clock
+ * causes or an expired certificate the server sends, see CLOCK_CODES), and one timeout per request. No
  * retry happens here: the caller decides when to try again.
  *
  * close() closes the client for good until reopen(): see there. A single request can be ended alone through
@@ -20,7 +21,11 @@ import { createLeaseLookup, isDnsFailure, type DnsModuleLike, type LeaseLookup, 
 export type UplinkErrorKind = 'offline' | 'dns' | 'timeout' | 'clock' | 'tls' | 'unauthorized' | 'client-error' | 'server-error';
 
 export class UplinkError extends Error {
-  constructor(readonly kind: UplinkErrorKind, message: string) {
+  /**
+   * @param code the socket, resolver or OpenSSL code the failure came with (`error.code`, for example
+   *   'CERT_HAS_EXPIRED'), exactly as Node reported it; '' when there was none (an HTTP status, a timeout, no lease).
+   */
+  constructor(readonly kind: UplinkErrorKind, message: string, readonly code: string = '') {
     super(message);
     this.name = 'UplinkError';
   }
@@ -105,7 +110,12 @@ function parseBaseUrl(baseUrl: string, plain: boolean): Target | string {
 }
 
 const OFFLINE_CODES = ['EHOSTUNREACH', 'ENETUNREACH'];
-// OpenSSL's verify results as Node reports them in `error.code`.
+// OpenSSL's verify results as Node reports them in `error.code`: a certificate outside its validity dates. The kind
+// is `clock`, but a wrong head-unit clock is only one cause. Node 8.16.2's OpenSSL 1.0.2s builds the path from the
+// certificates the server sends before it looks in the root store, and tries another path only when that one does
+// not end at a trusted root (deps/openssl/openssl/crypto/x509/x509_vfy.c at v8.16.2, lines 245-297 and 394-425), so
+// an expired cross-sign the server still sends gives CERT_HAS_EXPIRED with the clock right. The error keeps the
+// exact code (UplinkError.code) and the wiring logs it (app.ts noteClock); the screen line names both causes.
 const CLOCK_CODES = ['CERT_NOT_YET_VALID', 'CERT_HAS_EXPIRED'];
 const TLS_CODE = /^(ERR_TLS_|ERR_SSL_|ERR_OSSL_)|CERT|SIGNATURE|^UNABLE_TO_|^EPROTO$|^HOSTNAME_MISMATCH$/;
 
@@ -134,7 +144,7 @@ function toUplinkError(error: unknown): UplinkError {
   if (error instanceof UplinkError) return error;
   const kind = classifyError(error);
   const code = error !== null && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '';
-  return new UplinkError(kind, 'request failed (' + (code || kind) + ')');
+  return new UplinkError(kind, 'request failed (' + (code || kind) + ')', code);
 }
 
 function abortRequest(req: ClientRequestLike | null): void {

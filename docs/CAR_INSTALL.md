@@ -56,11 +56,17 @@ You need:
    with it; it comes with the Store's updater), and the Store's internet uplink working over your phone's hotspot
    (the Store shows "Online"). Car checks A1 and A7 in [`CAR_CHECKLIST.md`](CAR_CHECKLIST.md) record this.
 2. The head unit's clock close to the real time (check A4). With a clock so far off that your backend's
-   certificate is not valid at that time (days off), every request fails and the screen says «Годинник головного
-   блока неправильний»: on the pairing panel in place of its instructions (the QR code stays), and after pairing in
-   the answer area of the ПОМІЧНИК tab, without a tap. The app does not weaken certificate checks to work around
-   it. A smaller error is harmless: every upload carries the car's clock time, and the backend moves the reading
-   times onto its own clock when the car's clock is off by more than two minutes.
+   certificate is not valid at that time (days off), every request fails and the screen says «Сертифікат сервера не
+   прийнято: перевірте годинник головного блока»: on the pairing panel in place of its instructions (the QR code
+   stays), and after pairing in the answer area of the ПОМІЧНИК tab, without a tap. The same line appears with a
+   right clock when your backend sends an expired certificate in its chain, because the head unit's OpenSSL 1.0.2
+   reports both the same way. The app's log names the exact cause code once per wake (`uplink: the server's
+   certificate was not accepted for its dates (<code>)`): `CERT_NOT_YET_VALID` means the clock is behind;
+   `CERT_HAS_EXPIRED` means the clock is ahead or the chain holds an expired certificate. To rule out the chain, run
+   the manual `tls-check` workflow (`.github/workflows/tls-check.yml`) with your backend's host name. The app does
+   not weaken certificate checks to work around either. A smaller clock error is harmless: every upload carries the
+   car's clock time, and the backend moves the reading times onto its own clock when the car's clock is off by more
+   than two minutes.
 3. Your backend running and reachable from the internet at an `https://` address with a valid certificate, with
    `VEHICLE_SOURCE=car`, `OWNER_TOKEN` and `SESSION_SECRET` set (README, «Owner access, device pairing and the car
    source»), so that only you can open the phone panel and register devices. With the default demo source the
@@ -168,13 +174,14 @@ with «НЕМАЄ …» when it does not.
 | Mark | Lit means | «НЕМАЄ …» means |
 |---|---|---|
 | АВТО | the app is awake and holds at least one reading from the car. It does not mean the values are new: most readings count until the car has reported no change of any signal for five minutes (a reading the car stops updating while other signals still arrive keeps its last value), polled ones (fuel, range, tyres) for five minutes after their last poll, and the odometer, service items and Check Control messages until the app sleeps | the app is asleep, or it has no reading from the car (just woken up, or nothing has arrived) |
-| МЕРЕЖА | this car is paired and your backend has answered a request from it since the car last woke up | not paired yet, no internet (hotspot or uplink), the backend does not answer or refused the car, the head unit's clock is wrong, or no request has been answered yet since waking |
+| МЕРЕЖА | this car is paired and your backend has answered a request from it since the car last woke up | not paired yet, no internet (hotspot or uplink), the backend does not answer or refused the car, the backend's certificate was refused for its dates (a wrong head-unit clock or an expired certificate in the chain), or no request has been answered yet since waking |
 | CLAUDE | МЕРЕЖА is lit and the last question asked from the car did not fail | the network is down, or the last question failed (the reason is in the answer area) |
 
 The CLAUDE mark does not test Claude on its own: it only says that nothing failed on the way. Error lines in the
 answer area are «Немає зв'язку з сервером» (no internet, the name or the secure connection could not be set up,
-or no answer in time), «Годинник головного блока неправильний» (the clock; it also shows without a tap, and stays
-until the backend answers a request) and «Сервер відхилив запит» (the backend refused the question or failed:
+or no answer in time), «Сертифікат сервера не прийнято: перевірте годинник головного блока» (the certificate was
+refused for its dates: a wrong clock or an expired certificate in the chain, see «Before you start» item 2; it also
+shows without a tap, and stays until the backend answers a request) and «Сервер відхилив запит» (the backend refused the question or failed:
 for example the monthly budget is used up, the backend runs with the demo source, it answered with a server
 error, or it dropped the connection).
 
@@ -247,7 +254,8 @@ same file, each stamped with the time: one at start (app version, Node version, 
 change (for example `power: awake -> driving`, `power: driving -> asleep`), pairing lines (`pairing: the backend
 accepted this car`), `screen: shown while asleep` / `screen: hidden while asleep` when the head unit shows or hides
 the app's screen while the app sleeps, the first failure of each kind per waking period as `uplink: <kind>
-(<path>)` (and one line for the wrong clock), and errors, at most once a minute each. The kit adds its own lines:
+(<path>)` (and one line, with its OpenSSL code, for a certificate refused for its dates), and errors, at most once
+a minute each. The kit adds its own lines:
 `starting …`, `initialized (start reason …)`, `registered active (…)`, `shutdown requested by MainApp`, `this unit
 has no … - running without it` for an interface the installer left out, and the renderer's `renderd: connected,
 screen …` or `display: no mgu-renderd socket - software rendering until it appears`. The Store's phone

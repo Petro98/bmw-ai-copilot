@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import {
   available,
@@ -14,9 +16,11 @@ import {
   pairingUrl,
   type ViewModelInput,
 } from './view-model';
+import { drawAssistant } from './draw-assistant';
 import { pairingLines } from './draw-pairing';
 import { encodeQr } from './qr';
-import { fitText } from './theme';
+import { fitText, type Pen } from './theme';
+import type { KitCanvas } from '../kit/kit';
 import { PAIRING_LINES, PAIRING_NO_ADDRESS, TEXT_CLOCK } from './strings.uk';
 import { startScreen, type ScreenKit } from './screen';
 import type { Log } from '../safe';
@@ -342,8 +346,9 @@ describe('status and pairing', () => {
     expect(buildViewModel(input({ link: 'ok', pairUrl: url })).pairing).toEqual({ paired: true, url: null, note: null });
   });
 
-  test('a wrong head-unit clock is shown at once: on the pairing panel in place of its instructions, and on the assistant tab', () => {
-    expect(TEXT_CLOCK).toBe('Годинник головного блока неправильний');
+  test('a certificate refused for its dates is shown at once: on the pairing panel in place of its instructions, and on the assistant tab', () => {
+    // honest for both causes OpenSSL 1.0.2 reports this way: a wrong clock, or an expired certificate the server sends
+    expect(TEXT_CLOCK).toBe('Сертифікат сервера не прийнято: перевірте годинник головного блока');
     const url = 'https://example.invalid/pair#d=dev_0123456789abcdef&s=' + 'S'.repeat(43);
 
     // unpaired: the QR code stays (the phone can still register the car), the line replaces the instructions
@@ -366,7 +371,56 @@ describe('status and pairing', () => {
     // without it, nothing changes
     expect(buildViewModel(input({ lastTurn: turn })).assistant).toMatchObject({ error: null, answer: 'A' });
   });
+
+  test('the certificate line is drawn whole: on the pairing panel, and in the answer area standing and moving', () => {
+    const url = 'https://example.invalid/pair#d=0123456789abcdef01234567&s=' + 'a'.repeat(64);
+    const cases = [
+      buildViewModel(input({ link: 'unpaired', pairUrl: url, clockWrong: true })),
+      buildViewModel(input({ link: 'clock', clockWrong: true })),
+      buildViewModel(input({ link: 'clock', clockWrong: true, snapshot: movingSnapshot() })),
+    ];
+    expect(cases.map((vm) => [vm.pairing.paired, vm.moving])).toEqual([[false, false], [true, false], [true, true]]);
+    for (const vm of cases) {
+      const pen = atlasPen();
+      drawAssistant(pen, vm, () => undefined);
+      // the lines drawn one after another give the whole line back: nothing cut with '…', no □ placeholder
+      expect(pen.drawn.join(' ')).toContain(TEXT_CLOCK);
+      expect(pen.drawn.filter((s) => /[…□]/.test(s))).toEqual([]);
+    }
+  });
 });
+
+/**
+ * A pen that measures text as the head unit does: Cyrillic text is drawn from the Ukrainian atlas
+ * (car/kit/runtime/fonts.js get, local edit 5), its width the glyph advances of the smallest baked size at or above
+ * the requested one, scaled, plus the letter spacing (car/kit/runtime/canvas.js textWidth). Records every string drawn.
+ */
+function atlasPen(): Pen & { drawn: string[] } {
+  interface Size { size: number; glyphs: Record<string, number[]> }
+  const atlas = JSON.parse(readFileSync(fileURLToPath(new URL('../../kit/localization/fonts/cyrillic-uk.json', import.meta.url)), 'utf8')) as { sizes: Size[] };
+  const pick = (size: number): Size => {
+    let best: Size | null = null;
+    for (const s of atlas.sizes) if (s.size >= size && (best === null || s.size < best.size)) best = s;
+    return best ?? atlas.sizes[atlas.sizes.length - 1];
+  };
+  const measure = (s: string, size: number, o?: { spacing?: number }): number => {
+    const f = pick(size);
+    let w = 0;
+    for (const ch of s) w += (f.glyphs[String(ch.codePointAt(0))] ?? [0, 0, 0, 0, 0, 0, 0])[6];
+    return w * (size / f.size) + ((o && o.spacing) || 0) * Math.max(0, s.length - 1);
+  };
+  const drawn: string[] = [];
+  const target: Record<string | symbol, unknown> = {
+    textWidth: (s: string, size: number, o?: { spacing?: number }) => measure(s, size, o),
+    text: (s: string, _x: number, _y: number, size: number, _c: string, o?: { spacing?: number }) => {
+      drawn.push(s);
+      return measure(s, size, o);
+    },
+  };
+  const cv: unknown = new Proxy(target, { get: (t, k) => (k in t ? t[k] : () => undefined) });
+  const glyphs = atlas.sizes[0].glyphs;
+  return { cv: cv as KitCanvas, has: (cp: number) => String(cp) in glyphs, drawn };
+}
 
 describe('text and QR', () => {
   test('typographic apostrophes become \' and a character no atlas has becomes □', () => {

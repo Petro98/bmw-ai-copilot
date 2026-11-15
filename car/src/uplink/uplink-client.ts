@@ -519,7 +519,10 @@ export class UplinkClient {
     } else if (kind !== 'clock' && this.kindsLogged.indexOf(kind) < 0) {
       // (a wrong clock has its own line, once per waking period, in the wiring: app.ts noteClock)
       this.kindsLogged.push(kind);
-      this.note(kind + ' (' + String(path).split('?')[0] + ')');
+      // The exact socket or OpenSSL code (for example UNABLE_TO_GET_ISSUER_CERT_LOCALLY for a chain this Node lacks
+      // the root of) tells the owner's log apart from a plain network failure; it never carries the host or a secret.
+      const code = /^[A-Z0-9_]{1,64}$/.test(uplinkError.code) ? ' ' + uplinkError.code : '';
+      this.note(kind + code + ' (' + String(path).split('?')[0] + ')');
     }
     return uplinkError;
   }

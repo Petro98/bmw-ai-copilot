@@ -922,7 +922,7 @@ test('the first failure of each kind is logged once per waking period, with the 
     await uplink.fetchConfig().catch(() => undefined);
     await uplink.pollDialog('t-9').catch(() => undefined);
   }
-  state.reply = fail('tls');
+  state.reply = () => Promise.reject(new UplinkError('tls', 'tls', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'));
   await uplink.ask('q', 'full').catch(() => undefined);
   await uplink.ask('q', 'full').catch(() => undefined);
   state.reply = fail('timeout');
@@ -934,7 +934,7 @@ test('the first failure of each kind is logged once per waking period, with the 
   await uplink.ask('q', 'full').catch(() => undefined);
   expect(warnings).toEqual([
     'uplink: dns (/car/v1/config)',
-    'uplink: tls (/car/v1/ask)',
+    'uplink: tls UNABLE_TO_GET_ISSUER_CERT_LOCALLY (/car/v1/ask)',
     'uplink: timeout (/car/v1/alerts)',
     'uplink: server-error (/car/v1/config)',
     'uplink: client-error (/car/v1/ask)',

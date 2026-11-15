@@ -59,11 +59,15 @@ export const PAIRING_LINES: readonly [string, string] = [
 export const PAIRING_NO_ADDRESS = 'Адресу сервера не налаштовано';
 
 /**
- * The head unit's clock is so far off that the backend's certificate is not valid at this time (plan 2, Global
- * Constraints): every request fails. Shown as soon as a request has failed so, on the pairing panel in place of
- * its instructions and in the assistant tab's answer area, and as the error line of a question that failed so.
+ * The backend's certificate was refused for its dates (uplink kind `clock`, plan 2 Global Constraints): every
+ * request fails. Usually the head unit's clock is far off, but Node 8's OpenSSL 1.0.2 reports an expired certificate
+ * the server sends in its chain the same way (car/src/uplink/https-client.ts CLOCK_CODES), so the line names the
+ * certificate and asks for the clock to be checked rather than calling the clock wrong. Shown as soon as a request
+ * has failed so, on the pairing panel in place of its instructions and in the assistant tab's answer area, and as
+ * the error line of a question that failed so. Measured against the Ukrainian atlas it is one line of the pairing
+ * panel's title style and two of the answer area, standing and moving (view-model.test.ts).
  */
-export const TEXT_CLOCK = 'Годинник головного блока неправильний';
+export const TEXT_CLOCK = 'Сертифікат сервера не прийнято: перевірте годинник головного блока';
 export const PAIRING_NO_ADDRESS_NOTE = 'Без неї авто не може підключитися до вашого Copilot.';
 
 /** Tile labels (the mockups' order is in view-model.ts). */

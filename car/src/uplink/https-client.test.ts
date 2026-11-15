@@ -166,6 +166,24 @@ test.each([
   expect(await kindOf(client(https).request('POST', '/car/v1/snapshots', { snapshots: [] }, 'd.s'))).toBe(kind);
 });
 
+// OpenSSL 1.0.2 reports CERT_HAS_EXPIRED both for a head-unit clock that is ahead and for an expired certificate the
+// server sends in its chain, so the error keeps the exact code for the log (app.ts noteClock) to tell them apart.
+test.each(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'ECONNRESET'])(
+  'the error keeps the exact code %s',
+  async (code) => {
+    const https = fakeHttps((x) => x.fail(code));
+    await expect(client(https).request('POST', '/car/v1/snapshots', { snapshots: [] }, 'd.s')).rejects.toMatchObject({ code });
+  },
+);
+
+test('an error without a code (an HTTP status, a timeout, no lease) carries an empty code', async () => {
+  await expect(client(fakeHttps((x) => x.respond(503))).request('GET', '/x', null, 'd.s')).rejects.toMatchObject({ kind: 'server-error', code: '' });
+  await expect(client(fakeHttps(() => undefined), { lease: () => ({ online: false, dns: [] }) }).request('GET', '/x', null, 'd.s'))
+    .rejects.toMatchObject({ kind: 'offline', code: '' });
+  expect(new UplinkError('clock', 'test').code).toBe('');
+  expect(new UplinkError('clock', 'test', 'CERT_NOT_YET_VALID').code).toBe('CERT_NOT_YET_VALID');
+});
+
 test.each([
   [401, 'unauthorized'],
   [403, 'unauthorized'],

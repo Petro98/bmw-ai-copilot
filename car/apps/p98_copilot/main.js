@@ -2365,7 +2365,7 @@ var PAIRING_LINES = [
   "На сторінці, що відкриється, підтвердьте підключення цього авто."
 ];
 var PAIRING_NO_ADDRESS = "Адресу сервера не налаштовано";
-var TEXT_CLOCK = "Годинник головного блока неправильний";
+var TEXT_CLOCK = "Сертифікат сервера не прийнято: перевірте годинник головного блока";
 var PAIRING_NO_ADDRESS_NOTE = "Без неї авто не може підключитися до вашого Copilot.";
 var TILE = {
   rpm: "ОБЕРТИ ДВИГУНА",
@@ -4093,9 +4093,14 @@ function createLeaseLookup(options) {
 
 // src/uplink/https-client.ts
 var UplinkError = class extends Error {
-  constructor(kind, message) {
+  /**
+   * @param code the socket, resolver or OpenSSL code the failure came with (`error.code`, for example
+   *   'CERT_HAS_EXPIRED'), exactly as Node reported it; '' when there was none (an HTTP status, a timeout, no lease).
+   */
+  constructor(kind, message, code = "") {
     super(message);
     this.kind = kind;
+    this.code = code;
     this.name = "UplinkError";
   }
 };
@@ -4140,7 +4145,7 @@ function toUplinkError(error) {
   if (error instanceof UplinkError) return error;
   const kind = classifyError(error);
   const code = error !== null && typeof error === "object" && typeof error.code === "string" ? error.code : "";
-  return new UplinkError(kind, "request failed (" + (code || kind) + ")");
+  return new UplinkError(kind, "request failed (" + (code || kind) + ")", code);
 }
 function abortRequest(req) {
   if (req === null) return;
@@ -4832,7 +4837,8 @@ var UplinkClient = class {
       }
     } else if (kind !== "clock" && this.kindsLogged.indexOf(kind) < 0) {
       this.kindsLogged.push(kind);
-      this.note(kind + " (" + String(path2).split("?")[0] + ")");
+      const code = /^[A-Z0-9_]{1,64}$/.test(uplinkError.code) ? " " + uplinkError.code : "";
+      this.note(kind + code + " (" + String(path2).split("?")[0] + ")");
     }
     return uplinkError;
   }
@@ -5050,11 +5056,11 @@ function startApp(deps) {
   let clockLogged = false;
   let onAnswered = () => void 0;
   const answeredStep = safe(log, "answered", () => onAnswered());
-  const noteClock = safe(log, "clock", (wrong) => {
+  const noteClock = safe(log, "clock", (wrong, code) => {
     clockWrong = wrong;
     if (wrong && !clockLogged) {
       clockLogged = true;
-      log.warn("uplink: the head unit's clock is wrong (the server's certificate is not valid at this time); every request fails until it is set right");
+      log.warn("uplink: the server's certificate was not accepted for its dates (" + (code || "no code") + "): the head unit's clock is wrong, or the server sends an expired certificate in its chain; every request fails until it is fixed");
     }
   });
   const http = deps.http || (backendUrl ? new HttpsClient({ baseUrl: backendUrl, lease: () => readLease(dataDir || "", dataDir ? fs2 : NO_DISK), log, timers: timers2, clock: clock2 }) : null);
@@ -5083,7 +5089,7 @@ function startApp(deps) {
           return value;
         },
         (error2) => {
-          if (error2 instanceof UplinkError && error2.kind === "clock") noteClock(true);
+          if (error2 instanceof UplinkError && error2.kind === "clock") noteClock(true, error2.code);
           if (error2 instanceof UplinkError && error2.kind === "unauthorized") {
             noteClock(false);
             noteAnswer(false);

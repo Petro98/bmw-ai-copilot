@@ -3,7 +3,8 @@
  * `<backendUrl>/pair#d=<deviceId>&s=<secret>` (view-model.ts pairingUrl) and two lines of instruction. The
  * phone's /pair page reads the fragment, registers the device and strips it (Plan 2 Task 7). Without a
  * backend address in the app's config: «Адресу сервера не налаштовано» and no QR. While requests fail because the
- * head unit's clock is wrong, «Годинник головного блока неправильний» replaces the two instructions.
+ * server's certificate is refused for its dates (a wrong head-unit clock, or an expired certificate in the chain the
+ * server sends), «Сертифікат сервера не прийнято: перевірте годинник головного блока» replaces the two instructions.
  *
  * The code is dark modules (`ground`) on a light square (`ink`) with the standard four-module quiet zone,
  * each module a whole number of page pixels. The matrix is computed once per address (a few milliseconds)

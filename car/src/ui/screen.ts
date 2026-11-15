@@ -57,7 +57,7 @@ export interface ScreenInput {
   error: string | null;
   link: LinkStatus;
   pairUrl: string | null;
-  /** The last request failed because the head unit's clock is wrong (view-model.ts shows «Годинник…»). */
+  /** The last request failed because the server's certificate was refused for its dates (view-model.ts shows «Сертифікат…»). */
   clockWrong?: boolean;
 }
 
